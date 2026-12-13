@@ -287,7 +287,7 @@ function App() {
               aria-expanded={profileOpen}
               onClick={() => setProfileOpen((open) => !open)}
             >
-              <img src="/profile-avatar.png" alt="몽글의 프로필 사진" />
+              <img src="/mongle-profile.png" alt="나무 아래 모여 있는 캐릭터 그림" />
             </button>
           </div>
         </header>
@@ -295,7 +295,7 @@ function App() {
         {profileOpen && (
           <section className="profile-popover" aria-label="사용자 프로필">
             <button className="profile-close" onClick={() => setProfileOpen(false)} aria-label="프로필 닫기">×</button>
-            <img className="profile-avatar-large" src="/profile-avatar.png" alt="몽글의 프로필 사진" />
+            <img className="profile-avatar-large" src="/mongle-profile.png" alt="나무 아래 모여 있는 캐릭터 그림" />
             <div className="profile-details">
               <h2>몽글</h2>
               <p className="profile-handle">@mongle.day</p>
