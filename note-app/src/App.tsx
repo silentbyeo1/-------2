@@ -1,5 +1,6 @@
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { PointerEvent } from 'react'
 import './App.css'
 
 
@@ -17,6 +18,7 @@ type Note = {
   date: string
   pages: Page[]
   pageMode: 'vertical' | 'horizontal'
+  folderId?: number | null
 }
 
 type Folder = {
@@ -89,8 +91,78 @@ function App() {
 
   const [search, setSearch] = useState('')
   const [activeMenu, setActiveMenu] = useState('홈')
+  const [activeFolderId, setActiveFolderId] = useState<number | null>(null)
   const [profileOpen, setProfileOpen] = useState(false)
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [selectedNoteIds, setSelectedNoteIds] = useState<Set<number>>(() => new Set())
+  const [actionMenuNoteId, setActionMenuNoteId] = useState<number | null>(null)
+  const [moveTargetFolderId, setMoveTargetFolderId] = useState('')
+  const longPressTimer = useRef<ReturnType<typeof window.setTimeout> | null>(null)
+  const longPressTriggered = useRef(false)
 
+  const clearLongPressTimer = () => {
+    if (longPressTimer.current !== null) {
+      window.clearTimeout(longPressTimer.current)
+      longPressTimer.current = null
+    }
+  }
+
+  const startNoteLongPress = (
+    event: PointerEvent<HTMLButtonElement>,
+    noteId: number,
+  ) => {
+    if (selectionMode || event.button !== 0) return
+
+    clearLongPressTimer()
+    longPressTriggered.current = false
+    longPressTimer.current = window.setTimeout(() => {
+      longPressTriggered.current = true
+      setActionMenuNoteId(noteId)
+    }, 550)
+  }
+
+  const toggleNoteSelection = (noteId: number) => {
+    setSelectedNoteIds((previous) => {
+      const next = new Set(previous)
+      if (next.has(noteId)) next.delete(noteId)
+      else next.add(noteId)
+      return next
+    })
+  }
+
+  const deleteNote = (noteId: number) => {
+    const noteToDelete = notes.find((note) => note.id === noteId)
+    if (!noteToDelete) return
+
+    const confirmed = window.confirm(
+      `‘${noteToDelete.title}’ 노트를 삭제할까요? 삭제하면 내용을 복구할 수 없습니다.`,
+    )
+
+    if (!confirmed) return
+
+    setNotes((previous) => previous.filter((note) => note.id !== noteId))
+    setSelectedNoteIds((previous) => {
+      const next = new Set(previous)
+      next.delete(noteId)
+      return next
+    })
+    setActionMenuNoteId(null)
+  }
+
+  const deleteSelectedNotes = () => {
+    if (selectedNoteIds.size === 0) return
+
+    const confirmed = window.confirm(
+      `선택한 노트 ${selectedNoteIds.size}개를 삭제할까요? 삭제하면 내용을 복구할 수 없습니다.`,
+    )
+
+    if (!confirmed) return
+
+    setNotes((previous) => previous.filter((note) => !selectedNoteIds.has(note.id)))
+    setSelectedNoteIds(new Set())
+    setSelectionMode(false)
+    setActionMenuNoteId(null)
+  }
 
   const addNote = (type: Note['type'] = 'normal') => {
     const titles = {
@@ -150,6 +222,20 @@ function App() {
     setActivePageId(newPage.id)
   }
 
+  const moveNotesToFolder = (noteIds: number[], folderId: number | null) => {
+    setNotes((previous) => previous.map((note) =>
+      noteIds.includes(note.id) ? { ...note, folderId } : note,
+    ))
+    setSelectedNoteIds(new Set())
+    setSelectionMode(false)
+    setActionMenuNoteId(null)
+    setMoveTargetFolderId('')
+  }
+
+  const removeNotesFromFolder = (noteIds: number[]) => {
+    moveNotesToFolder(noteIds, null)
+  }
+
 
   const addFolder = () => {
     const name = window.prompt('새 폴더의 이름을 입력해 주세요.')
@@ -185,8 +271,28 @@ function App() {
       result = [...result].sort((a, b) => b.id - a.id)
     }
 
+    if (activeFolderId !== null) {
+      result = result.filter((note) => note.folderId === activeFolderId)
+    } else if (activeMenu === '폴더') {
+      result = result.filter((note) => note.folderId == null)
+    }
+
     return result
-  }, [notes, search, activeMenu])
+  }, [notes, search, activeMenu, activeFolderId])
+
+  const toggleSelectAllVisibleNotes = () => {
+    const allVisibleSelected =
+      filteredNotes.length > 0 && filteredNotes.every((note) => selectedNoteIds.has(note.id))
+
+    setSelectedNoteIds((previous) => {
+      const next = new Set(previous)
+      filteredNotes.forEach((note) => {
+        if (allVisibleSelected) next.delete(note.id)
+        else next.add(note.id)
+      })
+      return next
+    })
+  }
 
   if (selectedNote) {
     return (
@@ -200,25 +306,19 @@ function App() {
         onUpdate={updateNote}
         onAddPage={addPage}
         onSelectPage={setActivePageId}
-        onDelete={() => {
-          const confirmed = window.confirm(
-            '이 노트를 삭제할까요? 삭제하면 내용을 복구할 수 없습니다.',
-          )
-
-          if (confirmed) {
-            setNotes((previous) =>
-              previous.filter((item) => item.id !== selectedNote.id),
-            )
-            setSelectedNoteId(null)
-            setActivePageId(null)
-          }
-        }}
       />
     )
   }
 
   return (
-    <div className={`app theme-${theme}`}>
+    <div
+      className={`app theme-${theme}`}
+      onClick={(event) => {
+        if (actionMenuNoteId !== null && !(event.target as HTMLElement).closest('.note-action-menu')) {
+          setActionMenuNoteId(null)
+        }
+      }}
+    >
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-icon">✎</div>
@@ -230,36 +330,24 @@ function App() {
             { name: '홈', icon: '⌂' },
             { name: '즐겨찾기', icon: '☆' },
             { name: '최근 노트', icon: '◷' },
-            { name: '설정', icon: '⚙' },
+              { name: '폴더', icon: '▰' },
+              { name: '설정', icon: '⚙' },
           ].map((item) => (
             <button
               key={item.name}
               className={`nav-button ${activeMenu === item.name ? 'selected' : ''}`}
-              onClick={() => setActiveMenu(item.name)}
+              onClick={() => {
+                setActiveMenu(item.name)
+                setActiveFolderId(null)
+                setSelectionMode(false)
+                setSelectedNoteIds(new Set())
+              }}
             >
               <span className="nav-icon">{item.icon}</span>
               <span>{item.name}</span>
             </button>
           ))}
         </nav>
-
-        <div className="sidebar-folders">
-          <div className="folder-title">
-            <span>폴더</span>
-            <button onClick={addFolder} aria-label="폴더 추가">＋</button>
-          </div>
-
-          {folders.map((folder) => (
-            <button className="sidebar-folder" key={folder.id}>
-              <span>▰</span>
-              {folder.name}
-            </button>
-          ))}
-
-          {folders.length === 0 && (
-            <p className="folder-empty">폴더가 아직 없어요.</p>
-          )}
-        </div>
 
         <div className="sidebar-bottom">
           <span className="sidebar-bottom-icon">✧</span>
@@ -317,7 +405,43 @@ function App() {
           </section>
         ) : (
           <>
-            <section className="quick-section">
+            {activeMenu === '폴더' && (
+              <section className="folder-browser">
+                <div className="folder-browser-heading">
+                  {activeFolderId !== null && (
+                    <button className="folder-back-button" onClick={() => setActiveFolderId(null)}>
+                      ← 폴더 목록
+                    </button>
+                  )}
+                  <h1>{activeFolderId === null ? '폴더' : folders.find((folder) => folder.id === activeFolderId)?.name ?? '폴더'}</h1>
+                  {activeFolderId === null && (
+                    <button className="selection-action-button" onClick={addFolder}>＋ 새 폴더</button>
+                  )}
+                </div>
+                {activeFolderId === null && (
+                  <div className="folder-grid">
+                    {folders.map((folder) => (
+                      <button
+                        className="folder-card"
+                        key={folder.id}
+                        onClick={() => {
+                          setActiveFolderId(folder.id)
+                          setSelectionMode(false)
+                          setSelectedNoteIds(new Set())
+                        }}
+                      >
+                        <span className="folder-card-icon">▰</span>
+                        <strong>{folder.name}</strong>
+                        <span>{notes.filter((note) => note.folderId === folder.id).length}개 노트</span>
+                      </button>
+                    ))}
+                    {folders.length === 0 && <p className="empty-message">아직 폴더가 없어요. 새 폴더를 만들어 보세요.</p>}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {activeMenu !== '폴더' && <section className="quick-section">
               <div className="section-title">
                 <span className="title-icon">ϟ</span>
                 <h2>빠른 작업</h2>
@@ -345,26 +469,112 @@ function App() {
                   <span className="quick-name">할 일 목록</span>
                 </button>
               </div>
-            </section>
+            </section>}
 
             <section className="notes-section">
               <div className="section-heading">
                 <div className="section-title">
                   <span className="title-icon">▱</span>
-                  <h2>{activeMenu === '즐겨찾기' ? '즐겨찾기' : activeMenu === '최근 노트' ? '최근 노트' : '내 노트'}</h2>
+                  <h2>{activeMenu === '폴더' && activeFolderId === null
+                    ? '폴더에 넣지 않은 노트'
+                    : activeFolderId !== null
+                    ? folders.find((folder) => folder.id === activeFolderId)?.name ?? '폴더'
+                    : activeMenu === '즐겨찾기' ? '즐겨찾기' : activeMenu === '최근 노트' ? '최근 노트' : '내 노트'}</h2>
                 </div>
-                <span className="note-count">{filteredNotes.length}개의 노트</span>
+                {selectionMode ? (
+                  <div className="note-selection-actions">
+                    <span className="selected-note-count">{selectedNoteIds.size}개 선택됨</span>
+                    <button className="selection-action-button" onClick={toggleSelectAllVisibleNotes}>
+                      {filteredNotes.length > 0 && filteredNotes.every((note) => selectedNoteIds.has(note.id))
+                        ? '전체 해제'
+                        : '전체 선택'}
+                    </button>
+                    {folders.length > 0 && (
+                      <div className="move-notes-control">
+                        <select
+                          aria-label="이동할 폴더"
+                          value={moveTargetFolderId}
+                          onChange={(event) => setMoveTargetFolderId(event.target.value)}
+                        >
+                          <option value="">폴더 선택</option>
+                          {folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
+                        </select>
+                        <button
+                          className="selection-action-button"
+                          disabled={selectedNoteIds.size === 0 || !moveTargetFolderId}
+                          onClick={() => moveNotesToFolder([...selectedNoteIds], Number(moveTargetFolderId))}
+                        >폴더로 이동</button>
+                      </div>
+                    )}
+                    {activeMenu === '폴더' && activeFolderId !== null && selectedNoteIds.size > 0 && (
+                      <button
+                        className="selection-action-button"
+                        onClick={() => removeNotesFromFolder([...selectedNoteIds])}
+                      >폴더에서 꺼내기</button>
+                    )}
+                    <button
+                      className="selection-action-button selection-delete-button"
+                      onClick={deleteSelectedNotes}
+                      disabled={selectedNoteIds.size === 0}
+                    >
+                      선택 삭제
+                    </button>
+                    <button
+                      className="selection-action-button"
+                      onClick={() => {
+                        setSelectionMode(false)
+                        setSelectedNoteIds(new Set())
+                      }}
+                    >
+                      취소
+                    </button>
+                  </div>
+                ) : (
+                  <div className="note-selection-actions">
+                    <span className="note-count">{filteredNotes.length}개의 노트</span>
+                    <button
+                      className="selection-action-button"
+                      onClick={() => {
+                        setSelectionMode(true)
+                        setSelectedNoteIds(new Set())
+                        setActionMenuNoteId(null)
+                      }}
+                    >
+                      선택
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="notes-grid">
                 {filteredNotes.map((note) => (
-                  <article className="note-card" key={note.id}>
+                  <article
+                    className={`note-card ${selectedNoteIds.has(note.id) ? 'note-card-selected' : ''}`}
+                    key={note.id}
+                  >
                     <button
-                     className="note-preview"
-                     onClick={() => {
-                       setSelectedNoteId(note.id)
-                       setActivePageId(note.pages[0]?.id ?? null)
-                     }}
+                      className="note-preview"
+                      aria-pressed={selectionMode ? selectedNoteIds.has(note.id) : undefined}
+                      onPointerDown={(event) => startNoteLongPress(event, note.id)}
+                      onPointerUp={clearLongPressTimer}
+                      onPointerLeave={clearLongPressTimer}
+                      onPointerCancel={clearLongPressTimer}
+                      onContextMenu={(event) => event.preventDefault()}
+                      onClick={(event) => {
+                        clearLongPressTimer()
+                        if (longPressTriggered.current) {
+                          longPressTriggered.current = false
+                          event.stopPropagation()
+                          return
+                        }
+                        if (selectionMode) {
+                          toggleNoteSelection(note.id)
+                          return
+                        }
+                        setActionMenuNoteId(null)
+                        setSelectedNoteId(note.id)
+                        setActivePageId(note.pages[0]?.id ?? null)
+                      }}
                     >
                       {note.type === 'todo' ? (
                         <div className="todo-preview">
@@ -392,12 +602,56 @@ function App() {
                       </div>
                       <button
                         className={`favorite-button ${note.favorite ? 'is-favorite' : ''}`}
-                        onClick={() => toggleFavorite(note.id)}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          toggleFavorite(note.id)
+                        }}
                         aria-label="즐겨찾기 전환"
+                        aria-pressed={note.favorite}
                       >
                         {note.favorite ? '★' : '☆'}
                       </button>
                     </div>
+                    {selectionMode && (
+                      <span className="note-selection-indicator" aria-hidden="true">
+                        {selectedNoteIds.has(note.id) ? '✓' : ''}
+                      </span>
+                    )}
+                    {actionMenuNoteId === note.id && !selectionMode && (
+                      <div
+                        className="note-action-menu"
+                        role="group"
+                        aria-label={`${note.title} 작업`}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <strong>노트 작업</strong>
+                        {folders.length > 0 && (
+                          <div className="single-note-move">
+                            <select
+                              aria-label="이동할 폴더"
+                              value={moveTargetFolderId}
+                              onChange={(event) => setMoveTargetFolderId(event.target.value)}
+                            >
+                              <option value="">폴더 선택</option>
+                              {folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
+                            </select>
+                            <button
+                              disabled={!moveTargetFolderId}
+                              onClick={() => moveNotesToFolder([note.id], Number(moveTargetFolderId))}
+                            >폴더로 이동</button>
+                          </div>
+                        )}
+                        {activeMenu === '폴더' && activeFolderId !== null && note.folderId === activeFolderId && (
+                          <button onClick={() => removeNotesFromFolder([note.id])}>폴더에서 꺼내기</button>
+                        )}
+                        <button
+                          className="note-action-delete"
+                          onClick={() => deleteNote(note.id)}
+                        >
+                          삭제
+                        </button>
+                      </div>
+                    )}
                   </article>
                 ))}
 
@@ -428,7 +682,6 @@ function NoteEditor({
   onUpdate,
   onAddPage,
   onSelectPage,
-  onDelete,
 }: {
   note: Note
   activePageId: number | null
@@ -436,10 +689,118 @@ function NoteEditor({
   onUpdate: (note: Note) => void
   onAddPage: () => void
   onSelectPage: (id: number) => void
-  onDelete: () => void
 }) {
   const page = note.pages.find((item) => item.id === activePageId)
     ?? note.pages[0]
+  const pagesContainerRef = useRef<HTMLDivElement>(null)
+  const activePageIndex = note.pages.findIndex(
+    (item) => item.id === activePageId,
+  )
+  const swipeStart = useRef<{ x: number; y: number } | null>(null)
+  const pageHintAnchor = useRef<{ x: number; y: number } | null>(null)
+  const [pageCreationHint, setPageCreationHint] = useState<'horizontal' | 'vertical' | null>(null)
+  const createPageSwipeThreshold = 145
+  const handlePageSwipeMove = (event: PointerEvent<HTMLDivElement>) => {
+    const start = swipeStart.current
+    const container = pagesContainerRef.current
+    if (!start || !container) return
+
+    const dx = event.clientX - start.x
+    const dy = event.clientY - start.y
+    if (note.pageMode === 'horizontal') {
+      const onLastPage = activePageIndex >= note.pages.length - 1
+      if (onLastPage && dx < -32) {
+        setPageCreationHint('horizontal')
+        if (!pageHintAnchor.current) {
+          pageHintAnchor.current = { x: event.clientX, y: event.clientY }
+        } else if (pageHintAnchor.current.x - event.clientX > 70) {
+          swipeStart.current = null
+          pageHintAnchor.current = null
+          setPageCreationHint(null)
+          onAddPage()
+        }
+      }
+      return
+    }
+
+    const reachedEnd = container.scrollTop + container.clientHeight >= container.scrollHeight - 24
+    if (reachedEnd && dy < -32) {
+      setPageCreationHint('vertical')
+      if (!pageHintAnchor.current) {
+        pageHintAnchor.current = { x: event.clientX, y: event.clientY }
+      } else if (pageHintAnchor.current.y - event.clientY > 70) {
+        swipeStart.current = null
+        pageHintAnchor.current = null
+        setPageCreationHint(null)
+        onAddPage()
+      }
+    }
+  }
+  const finishPageSwipe = (event: PointerEvent<HTMLDivElement>) => {
+    const start = swipeStart.current
+    const container = pagesContainerRef.current
+    swipeStart.current = null
+    const hintAnchor = pageHintAnchor.current
+    pageHintAnchor.current = null
+    setPageCreationHint(null)
+
+    if (!start || !container || (event.pointerType !== 'touch' && event.pointerType !== 'pen')) return
+    const dx = event.clientX - start.x
+    const dy = event.clientY - start.y
+
+    if (note.pageMode === 'horizontal') {
+      if (
+        activePageIndex >= note.pages.length - 1 &&
+        dx < -createPageSwipeThreshold &&
+        hintAnchor && hintAnchor.x - event.clientX > 70
+      ) {
+        onAddPage()
+      } else if (Math.abs(dx) > 55) {
+        const nextIndex = Math.min(
+          note.pages.length - 1,
+          Math.max(0, activePageIndex + (dx < 0 ? 1 : -1)),
+        )
+        const nextPage = note.pages[nextIndex]
+        if (nextPage) onSelectPage(nextPage.id)
+      }
+      return
+    }
+
+    const reachedEnd = container.scrollTop + container.clientHeight >= container.scrollHeight - 24
+    if (
+      reachedEnd &&
+      dy < -createPageSwipeThreshold &&
+      hintAnchor && hintAnchor.y - event.clientY > 70
+    ) onAddPage()
+  }
+
+  useEffect(() => {
+    const container = pagesContainerRef.current
+    if (!container) return
+    if (activePageIndex < 0) return
+
+    const frame = window.requestAnimationFrame(() => {
+      if (note.pageMode === 'horizontal') {
+        container.scrollTo({
+          left: activePageIndex * container.clientWidth,
+          top: 0,
+          behavior: 'auto',
+        })
+        return
+      }
+
+      const pageElement = container.children.item(activePageIndex) as HTMLElement | null
+      if (pageElement) {
+        container.scrollTo({
+          left: 0,
+          top: pageElement.offsetTop - container.offsetTop,
+          behavior: 'auto',
+        })
+      }
+    })
+
+    return () => window.cancelAnimationFrame(frame)
+  }, [note.id, note.pageMode, activePageIndex])
 
   const updatePage = (pageId: number, changes: Partial<Page>) => {
     onUpdate({
@@ -468,9 +829,6 @@ function NoteEditor({
 
         <span className="save-status">자동 저장</span>
 
-        <button className="editor-delete" onClick={onDelete}>
-          노트 삭제
-        </button>
       </header>
 
       <div className="editor-controls">
@@ -511,7 +869,21 @@ function NoteEditor({
       </div>
 
       <div
+        ref={pagesContainerRef}
         className={`editor-pages ${note.pageMode}-pages`}
+        onPointerDown={(event) => {
+          if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return
+          swipeStart.current = { x: event.clientX, y: event.clientY }
+          pageHintAnchor.current = null
+          setPageCreationHint(null)
+        }}
+        onPointerMove={handlePageSwipeMove}
+        onPointerUp={finishPageSwipe}
+        onPointerCancel={() => {
+          swipeStart.current = null
+          pageHintAnchor.current = null
+          setPageCreationHint(null)
+        }}
         onScroll={(event) => {
           if (note.pageMode === 'horizontal') {
             const width = event.currentTarget.clientWidth
@@ -548,6 +920,11 @@ function NoteEditor({
             </div>
           </div>
         ))}
+        {pageCreationHint && (
+          <div className={`page-creation-hint ${pageCreationHint}`} role="status" aria-live="polite">
+            {pageCreationHint === 'horizontal' ? '← 더 밀면 새 페이지' : '↑ 더 밀면 새 페이지'}
+          </div>
+        )}
       </div>
     </div>
   )
